@@ -2676,9 +2676,12 @@ app.get('/api/warehouse/stock-ledger',requireAuth,async(req,res)=>{
   const today=ledger.localDate(new Date().toISOString());
   if(date>today)return res.status(400).json({error:'Tanggal mendatang belum memiliki saldo akhir'});
   try{
-    const [catalog,transactions]=await Promise.all([db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory()]);
+    const [catalog,transactions,usage]=await Promise.all([
+      db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory(),db.getWarehouseDailyUsage({date})
+    ]);
     const items=catalog.filter(i=>i.id).map(i=>({...i,id:i.id}));
-    const result=require('./pxl-wh-0001c-ledger').safeDailyLedger({items,transactions,date});
+    const ledger=require('./pxl-wh-0001c-ledger').safeDailyLedger({items,transactions,date});
+    const result=require('./pxl-wh-0001m-daily-used').addUsedToDaily(ledger,usage);
     res.setHeader('Cache-Control','no-store');
     return res.json(result);
   }catch(e){console.error('PXL-URG-0116C ledger read failed:',e.message);return res.status(503).json({error:'Laporan stok belum tersedia: '+e.message});}

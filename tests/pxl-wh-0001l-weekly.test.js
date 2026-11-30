@@ -77,6 +77,6 @@ test('weekly is guarded read-only endpoint and browser reloads scripts',()=>{
  assert.match(section,/getInventoryLedgerHistory/);
  assert.match(section,/buildWeeklyLedger/);
  assert.doesNotMatch(section,/app\.(post|patch|put|delete)\(/);
- assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001L/);
- assert.match(html,/pxl-wh-0001i-export\.js\?v=PXL-WH-0001L/);
+ assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001M/);
+ assert.match(html,/pxl-wh-0001i-export\.js\?v=PXL-WH-0001M/);
 });

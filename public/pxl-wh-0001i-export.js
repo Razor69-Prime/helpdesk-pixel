@@ -62,7 +62,7 @@
   return [{name:'Daily Stock',rows:(data.items||[]).map(i=>({
    'Tanggal':str(data.date),'Nama Material':safe(i.name),'SKU PX':safe(i.sku),
    'Satuan':safe(i.unit),'Beginning':qty(i.opening),'IN':qty(i.incoming),
-   'OUT':qty(i.outgoing),'Ending':qty(i.closing),
+   'OUT':qty(i.outgoing),'USED':qty(i.used),'Ending':qty(i.closing),
    'Status':i.quality==='invalid_balance'?'Perlu rekonsiliasi':safe(i.quality),
    'Keterangan':safe(i.warning)
   }))}];
