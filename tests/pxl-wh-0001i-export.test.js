@@ -36,7 +36,7 @@ test('Daily usage separates DRAFT, FINAL and existing legacy USED',()=>{
 });
 test('Daily Stock preserves invalid balances as blank numeric cells with reconciliation warning',()=>{
  const s=exp.daily({date:'2026-11-21',items:[{name:'Kabel',sku:'PX-001',opening:null,incoming:null,outgoing:null,closing:null,quality:'invalid_balance',warning:'Stok invalid'}]});
- assert.equal(s[0].rows[0]['Ending'],null);
+ assert.equal(s[0].rows[0]['Ending Laporan'],null);
  assert.equal(s[0].rows[0]['Status'],'Perlu rekonsiliasi');
 });
 test('Monthly OUT retains IN OUT USED separately',()=>{
@@ -68,6 +68,6 @@ test('UI offers export on all Warehouse tabs, export dependency loaded before UI
  assert.match(ui,/id="wh-export-excel"/);
  assert.match(ui,/exportWarehouseExcel/);
  for(const mode of ['materials','usage','daily','monthly','verify'])assert.match(ui,new RegExp("section==='"+mode+"'"));
- assert.ok(html.indexOf('/pxl-wh-0001i-export.js?v=PXL-WH-0001M')>0);
- assert.ok(html.indexOf('/pxl-wh-0001i-export.js')<html.indexOf('/pxl-wh-0001-ui.js?v=PXL-WH-0001M'));
+ assert.ok(html.indexOf('/pxl-wh-0001i-export.js?v=PXL-WH-0001N')>0);
+ assert.ok(html.indexOf('/pxl-wh-0001i-export.js')<html.indexOf('/pxl-wh-0001-ui.js?v=PXL-WH-0001N'));
 });

@@ -61,8 +61,9 @@
  function daily(data){
   return [{name:'Daily Stock',rows:(data.items||[]).map(i=>({
    'Tanggal':str(data.date),'Nama Material':safe(i.name),'SKU PX':safe(i.sku),
-   'Satuan':safe(i.unit),'Beginning':qty(i.opening),'IN':qty(i.incoming),
-   'OUT':qty(i.outgoing),'USED':qty(i.used),'Ending':qty(i.closing),
+   'Satuan':safe(i.unit),'Beginning Laporan':qty(i.projected_opening),'IN':qty(i.incoming),
+   'OUT':qty(i.outgoing),'USED':qty(i.used),'Ending Laporan':qty(i.projected_closing),
+   'Ending Inventory':qty(i.inventory_closing),'Peringatan USED':safe(i.used_warning),
    'Status':i.quality==='invalid_balance'?'Perlu rekonsiliasi':safe(i.quality),
    'Keterangan':safe(i.warning)
   }))}];
@@ -71,8 +72,9 @@
   return [{name:'Weekly Stock',rows:(data.items||[]).map(i=>({
    'Awal Minggu':str(data.week_start),'Akhir Minggu':str(data.week_end),
    'Data Sampai':str(data.through_date),'Nama Material':safe(i.name),'SKU PX':safe(i.sku),
-   'Satuan':safe(i.unit),'Beginning':qty(i.opening),'IN':qty(i.incoming),
-   'OUT':qty(i.outgoing),'Ending':qty(i.closing),
+   'Satuan':safe(i.unit),'Beginning Laporan':qty(i.projected_opening),'IN':qty(i.incoming),
+   'OUT':qty(i.outgoing),'USED':qty(i.used),'Ending Laporan':qty(i.projected_closing),
+   'Ending Inventory':qty(i.inventory_closing),'Peringatan USED':safe(i.used_warning),
    'Pergerakan':i.moved?'Ada pergerakan':'Tidak ada',
    'Status':i.quality==='invalid_balance'?'Perlu rekonsiliasi':i.quality==='balance_mismatch'?'Saldo tidak cocok':safe(i.quality),
    'Keterangan':safe(i.warning)
@@ -81,7 +83,10 @@
  function monthly(data){
   return [{name:'Monthly OUT',rows:(data.items||[]).map(i=>({
    'Bulan':str(data.month),'Nama Material':safe(i.name),'SKU PX':safe(i.sku),
-   'Satuan':safe(i.unit),'IN':qty(i.incoming),'OUT':qty(i.outgoing),'USED Final':qty(i.used)
+   'Satuan':safe(i.unit),'Beginning Laporan':qty(i.projected_opening),
+   'IN':qty(i.incoming),'OUT':qty(i.outgoing),'USED Final':qty(i.used),
+   'Ending Laporan':qty(i.projected_closing),'Ending Inventory':qty(i.inventory_closing),
+   'Peringatan USED':safe(i.used_warning)
   }))}];
  }
  function verification(data){

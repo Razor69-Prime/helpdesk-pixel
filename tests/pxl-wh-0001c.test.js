@@ -38,8 +38,9 @@ test('UI includes daily usage input and monthly used distinctly from OUT',()=>{
  assert.match(ui,/Daily Material Usage/);
  assert.match(ui,/daily-usage/);
  assert.match(ui,/stok Inventory tidak berubah/i);
- assert.match(ui,/\['SKU PX \/ Material','Satuan','IN','OUT','USED'\]/);
- assert.match(ui,/item\.opening==null\?'-'/);
+ assert.match(ui,/Monthly Stock IN \/ OUT \/ USED/);
+ assert.match(ui,/stockTable\(prioritizedStock\(d.items\),\{showUsed:true\}\)/);
+ assert.match(ui,/item.projected_opening==null\?'-'/);
 });
 
-test('Warehouse frontend asset cache revision is bumped',()=>{const html=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001M/);});
+test('Warehouse frontend asset cache revision is bumped',()=>{const html=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001N/);});

@@ -2650,7 +2650,7 @@ app.get('/api/warehouse/monthly-out',requireAuth,async(req,res)=>{
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(month))return res.status(400).json({error:'Periode harus YYYY-MM'});
  try{
   const ledger=require('./pxl-urg-0116c-stock-ledger');
-  const [catalog,history,usage]=await Promise.all([db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory(),db.getWarehouseDailyUsage({month})]);
+  const [catalog,history,usage]=await Promise.all([db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory(),db.getWarehouseDailyUsage({})]);
   const sums=new Map();
   for(const tx of history){
    if(!tx.created_at||ledger.localDate(tx.created_at).slice(0,7)!==month)continue;
@@ -2659,10 +2659,27 @@ app.get('/api/warehouse/monthly-out',requireAuth,async(req,res)=>{
    if(q<0)part.outgoing+=-q;else part.incoming+=q;
    sums.set(key,part);
   }
-  const used=new Map();
-  for(const row of usage)used.set(row.sku,(used.get(row.sku)||0)+Number(row.qty_used||0));
+  // Month opening/closing come from the same immutable Inventory ledger as Daily/Weekly.
+  const first=month+'-01';
+  const monthEnd=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10);
+  const today=ledger.localDate(new Date().toISOString());
+  if(first>today)return res.status(400).json({error:'Bulan mendatang belum memiliki laporan'});
+  const through=monthEnd<today?monthEnd:today;
+  const mapped=catalog.filter(i=>i.id);
+  const daily=require('./pxl-wh-0001c-ledger');
+  const begin=daily.safeDailyLedger({items:mapped,transactions:history,date:first});
+  const finish=daily.safeDailyLedger({items:mapped,transactions:history,date:through});
+  const endMap=new Map(finish.items.map(i=>[String(i.item_id),i]));
+  const periodRows=begin.items.map(item=>{
+    const last=endMap.get(String(item.item_id));
+    const movement=sums.get(String(item.item_id))||{incoming:0,outgoing:0};
+    const quality=item.quality==='invalid_balance'||last?.quality==='invalid_balance'?'invalid_balance':
+      item.quality==='balance_mismatch'||last?.quality==='balance_mismatch'?'balance_mismatch':item.quality;
+    return {...item,incoming:movement.incoming,outgoing:movement.outgoing,closing:last?.closing??null,quality};
+  });
+  const overlay=require('./pxl-wh-0001n-used-projection').projectStock({items:periodRows,usage,start:first,end:through});
   res.set('Cache-Control','no-store');
-  res.json({month,items:catalog.map(i=>({...i,...(sums.get(String(i.id))||{incoming:0,outgoing:0}),used:used.get(i.sku)||0})),note:'OUT adalah mutasi Inventory; USED adalah laporan pekerjaan harian, tidak mengurangi stok otomatis.'});
+  res.json({month,through_date:through,...overlay,note:overlay.projection_note});
  }catch(e){res.status(503).json({error:'Rekap Warehouse belum tersedia: '+e.message});}
 });
 
@@ -2677,13 +2694,14 @@ app.get('/api/warehouse/stock-ledger',requireAuth,async(req,res)=>{
   if(date>today)return res.status(400).json({error:'Tanggal mendatang belum memiliki saldo akhir'});
   try{
     const [catalog,transactions,usage]=await Promise.all([
-      db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory(),db.getWarehouseDailyUsage({date})
+      db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory(),db.getWarehouseDailyUsage({})
     ]);
     const items=catalog.filter(i=>i.id).map(i=>({...i,id:i.id}));
     const ledger=require('./pxl-wh-0001c-ledger').safeDailyLedger({items,transactions,date});
-    const result=require('./pxl-wh-0001m-daily-used').addUsedToDaily(ledger,usage);
+    const finalUsed=require('./pxl-wh-0001m-daily-used').addUsedToDaily(ledger,usage);
+    const projection=require('./pxl-wh-0001n-used-projection').projectStock({items:finalUsed.items,usage,start:date,end:date});
     res.setHeader('Cache-Control','no-store');
-    return res.json(result);
+    return res.json({...finalUsed,...projection});
   }catch(e){console.error('PXL-URG-0116C ledger read failed:',e.message);return res.status(503).json({error:'Laporan stok belum tersedia: '+e.message});}
 });
 
@@ -2696,9 +2714,10 @@ app.get('/api/warehouse/weekly-stock',requireAuth,async(req,res)=>{
  if(!require('./pxl-urg-0116c-stock-ledger').validDate(date)||weekly.monday(date)!==date)
   return res.status(400).json({error:'Awal minggu harus tanggal Senin yang valid (YYYY-MM-DD)'});
  try{
-  const [catalog,transactions]=await Promise.all([db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory()]);
+  const [catalog,transactions,usage]=await Promise.all([db.getWarehouseOfficialCatalog(),db.getInventoryLedgerHistory(),db.getWarehouseDailyUsage({})]);
   const data=weekly.buildWeeklyLedger({items:catalog.filter(i=>i.id),transactions,weekStart:date});
-  res.setHeader('Cache-Control','no-store');return res.json(data);
+  const overlay=require('./pxl-wh-0001n-used-projection').projectStock({items:data.items,usage,start:date,end:data.through_date});
+  res.setHeader('Cache-Control','no-store');return res.json({...data,...overlay});
  }catch(e){console.error('Warehouse weekly stock read failed:',e.message);res.status(/mendatang|tanggal|minggu/i.test(e.message)?400:503).json({error:'Laporan Weekly Stock: '+e.message});}
 });
 
