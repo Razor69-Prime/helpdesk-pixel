@@ -21,6 +21,8 @@ BEGIN
  IF d.usage_date<>(now() AT TIME ZONE 'Asia/Makassar')::date THEN
   RAISE EXCEPTION 'Finalisasi yang memotong stok hanya untuk tanggal hari ini (WITA). Tanggal historis memerlukan rekonsiliasi Warehouse.';
  END IF;
+ -- Serialize FINAL for the same SO/WO and WITA day to prevent concurrent duplicate consumption.
+ PERFORM pg_advisory_xact_lock(hashtext(d.source_key),hashtext(d.usage_date::text));
  IF jsonb_typeof(d.lines)<>'array' OR jsonb_array_length(d.lines)=0 OR jsonb_array_length(d.lines)>100 THEN
   RAISE EXCEPTION 'Dokumen harus mempunyai 1 sampai 100 material'; END IF;
  -- Existing historical MR stock issues may already contain the same physical material.

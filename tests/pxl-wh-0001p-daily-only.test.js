@@ -42,6 +42,7 @@ test('all MR routes avoid Inventory issue; only Daily Usage finalize posts stock
  assert.match(sql,/stock_posted_at=now\(\)/);
  assert.match(sql,/IF d\.status<>'DRAFT'/);
  assert.match(sql,/sudah FINAL pada SO\/WO dan tanggal ini/);
+ assert.match(sql,/pg_advisory_xact_lock\(hashtext\(d\.source_key\),hashtext\(d\.usage_date::text\)\)/);
  assert.match(sql,/REVOKE ALL ON FUNCTION public\.inventory_issue_material_request/);
  const projectMr=sql.slice(sql.indexOf('create or replace function public.pxl_vnext_3b_apply_project_mr_movement'),sql.indexOf('REVOKE ALL ON FUNCTION public.pxl_wh_finalize_usage_post'));
  assert.doesNotMatch(projectMr,/update public\.inventory_items|insert into public\.inventory_transactions/i);
