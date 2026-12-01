@@ -34,7 +34,7 @@ test('draft edit is optimistic-revision checked and finalized document immutable
  assert.match(server,/if\(doc.status!=='DRAFT'\)return res.status\(409\)/);
  assert.match(server,/Draft sudah berubah/);
  assert.match(server,/usage_date:newDate/);
- assert.match(server,/stock_changed:false,wo_changed:false/);
+ assert.match(db,/rpc\/pxl_wh_finalize_usage_post/);
 });
 test('one submit creates a draft, next edit updates draft, finalization separate action',()=>{
  assert.match(ui,/Simpan Semua sebagai Draft/);

@@ -49,6 +49,6 @@ test('API is read-only, no SQL or ledger mutation code and UI shows USED in thre
  for(const marker of ["app.get('/api/warehouse/stock-ledger'","app.get('/api/warehouse/weekly-stock'","app.get('/api/warehouse/monthly-out'"])assert.ok(api.includes(marker));
  assert.equal((api.match(/projectStock\(/g)||[]).length,3);
  assert.equal((ui.match(/showUsed:true/g)||[]).length,3);
- assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001N/);
+ assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001P/);
  const pure=fs.readFileSync('pxl-wh-0001n-used-projection.js','utf8');assert.doesNotMatch(pure,/UPDATE\s+|INSERT\s+|DELETE\s+|db\.update|restFetch\(/i);
 });

@@ -26,10 +26,10 @@ test('official SKU derived from PROBUS source key, not legacy inventory sku',()=
  assert.match(server,/officialById\.get/);
  assert.doesNotMatch(server.slice(server.indexOf("app.get('/api/warehouse/monthly-out'"),server.indexOf('// PXL-URG-0116C — read-only')),/getWarehouseInventoryHistoryItems\(\)/);
 });
-test('daily usage endpoints only append to dedicated table; no inventory or WO writes',()=>{
+test('drafts do not change stock; FINAL uses one atomic stock-posting RPC',()=>{
  const section=server.slice(server.indexOf('// PXL-WH-0001C: immutable daily USED records'),server.indexOf("app.get('/api/warehouse/inventory-options'"));
  assert.match(server,/createWarehouseUsageDraft/);assert.match(server,/finalizeWarehouseUsageDraft/);
- assert.match(server,/stock_changed:false,wo_changed:false/);
+ assert.match(db,/rpc\/pxl_wh_finalize_usage_post/);
  assert.doesNotMatch(section,/updateInventoryItem|insertInventoryTransaction|updateCrmWorkOrder|updateMRForm/);
  assert.match(sql,/CREATE TABLE IF NOT EXISTS public.warehouse_daily_usage/);
  assert.doesNotMatch(sql,/UPDATE\s+(inventory_items|tickets|crm_work_orders)/i);
@@ -43,4 +43,4 @@ test('UI includes daily usage input and monthly used distinctly from OUT',()=>{
  assert.match(ui,/item.projected_opening==null\?'-'/);
 });
 
-test('Warehouse frontend asset cache revision is bumped',()=>{const html=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001N/);});
+test('Warehouse frontend asset cache revision is bumped',()=>{const html=fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8');assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001P/);});

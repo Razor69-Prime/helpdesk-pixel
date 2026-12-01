@@ -26,7 +26,8 @@ function asUsedRows(documents){
  return documents.filter(x=>x.status==='FINAL').flatMap(doc=>doc.lines.map((line,index)=>({
   id:'WH-DOC-'+doc.id+'-'+index,warehouse_id:doc.warehouse_id,source_key:doc.source_key,
   usage_date:doc.usage_date,sku:line.sku,item_name:line.item_name,unit:line.unit,
-  qty_used:line.qty_used,actor_name:doc.finalized_by||doc.created_by,note:line.note,
+  qty_used:line.qty_used,stock_posted:!!doc.stock_posted_at,stock_posted_at:doc.stock_posted_at||null,
+  actor_name:doc.finalized_by||doc.created_by,note:line.note,
   created_at:doc.finalized_at||doc.created_at
  })));
 }

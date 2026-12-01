@@ -1762,9 +1762,9 @@ async function updateWarehouseUsageDraft(id,revision,payload){
 }
 async function finalizeWarehouseUsageDraft(id,revision,actor){
  if(!USE_POSTGREST)throw Error('Warehouse draft requires database migration');
- const query='/warehouse_usage_documents?id=eq.'+encodeURIComponent(id)+'&status=eq.DRAFT&revision=eq.'+encodeURIComponent(revision);
- const rows=await restFetch('PATCH',query,{status:'FINAL',revision:revision+1,updated_at:new Date().toISOString(),finalized_at:new Date().toISOString(),finalized_by:actor},{Prefer:'return=representation'});
- return rows?.[0]||null;
+ return restFetch('POST','/rpc/pxl_wh_finalize_usage_post',{
+  p_id:id,p_revision:revision,p_actor:actor||'Warehouse'
+ },{Prefer:'return=representation'});
 }
 // PXL-WH-0001 — isolated Warehouse metadata. No stock mutations.
 async function getWarehouseMonitorRecords(){
