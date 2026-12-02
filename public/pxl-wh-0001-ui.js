@@ -32,7 +32,7 @@ const technicianSummary=record=>(record.technicians||[]).join(', ')||'-';
 const weekShift=(day,days)=>{const d=new Date(day+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);};
 const weekStart=day=>{const d=new Date(day+'T00:00:00Z');return weekShift(day,-((d.getUTCDay()+6)%7));};
 const stockMoved=item=>item.moved===true||Number(item.incoming)>0||Number(item.outgoing)>0||Number(item.used)>0;
-const stockQuality=item=>item.used_warning|| (item.quality==='invalid_balance'?'Perlu rekonsiliasi':item.quality==='balance_mismatch'?'Saldo tidak cocok':item.quality==='verified'?'Sesuai':item.quality==='no_transaction_history'?'Tanpa riwayat':item.quality||'-');
+const stockQuality=item=>item.used_warning|| (item.quality==='invalid_balance'?'Perlu rekonsiliasi':item.quality==='balance_mismatch'?'Saldo tidak cocok':item.quality==='verified'?'Sesuai':item.quality==='trial_negative'?'Saldo Trial Negatif (diizinkan)':item.quality==='no_transaction_history'?'Tanpa riwayat':item.quality||'-');
 const stockColor=item=>item.used_warning||item.quality==='invalid_balance'||item.quality==='balance_mismatch'?'wh-stock-warning':stockMoved(item)?'wh-stock-moved':'';
 const stockLegend=()=>'<div class="wh-tools wh-stock-legend"><span class="wh-stock-moved wh-stock-tag">● Ada IN / OUT / USED</span><span class="wh-stock-warning wh-stock-tag">● Perlu rekonsiliasi saldo</span><span class="wh-muted">Tanpa warna: tidak ada pergerakan.</span></div>';
 const prioritizedStock=items=>[...(items||[])].sort((a,b)=>(Number(b.used)>0)-(Number(a.used)>0)||Number(b.used||0)-Number(a.used||0));

@@ -2674,7 +2674,8 @@ app.get('/api/warehouse/monthly-out',requireAuth,async(req,res)=>{
     const last=endMap.get(String(item.item_id));
     const movement=sums.get(String(item.item_id))||{incoming:0,outgoing:0};
     const quality=item.quality==='invalid_balance'||last?.quality==='invalid_balance'?'invalid_balance':
-      item.quality==='balance_mismatch'||last?.quality==='balance_mismatch'?'balance_mismatch':item.quality;
+      item.quality==='balance_mismatch'||last?.quality==='balance_mismatch'?'balance_mismatch':
+      item.quality==='trial_negative'||last?.quality==='trial_negative'?'trial_negative':item.quality;
     return {...item,incoming:movement.incoming,outgoing:movement.outgoing,closing:last?.closing??null,quality};
   });
   const overlay=require('./pxl-wh-0001n-used-projection').projectStock({items:periodRows,usage,start:first,end:through});

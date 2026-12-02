@@ -31,6 +31,7 @@ function buildWeeklyLedger({items=[],transactions=[],weekStart,today=localDate(n
   const incoming=round(movement.incoming),outgoing=round(movement.outgoing);
   let quality=start.quality==='invalid_balance'||finish?.quality==='invalid_balance'||movement.invalid?'invalid_balance':
     start.quality==='balance_mismatch'||finish?.quality==='balance_mismatch'?'balance_mismatch':
+    start.quality==='trial_negative'||finish?.quality==='trial_negative'?'trial_negative':
     start.quality==='no_transaction_history'?'no_transaction_history':'verified';
   const opening=start.opening,closing=finish?.closing;
   if(opening==null||closing==null)quality='invalid_balance';

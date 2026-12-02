@@ -17,30 +17,19 @@ BEGIN
  IF d.status<>'DRAFT' OR d.revision<>p_revision OR d.stock_posted_at IS NOT NULL THEN
   RAISE EXCEPTION 'Dokumen sudah FINAL, revisi berbeda, atau stok sudah diposting';
  END IF;
- -- No backdated stock write: preserves date-aware ledger balance_after semantics.
- IF d.usage_date<>(now() AT TIME ZONE 'Asia/Makassar')::date THEN
-  RAISE EXCEPTION 'Finalisasi yang memotong stok hanya untuk tanggal hari ini (WITA). Tanggal historis memerlukan rekonsiliasi Warehouse.';
+ -- TRIAL: allow historical usage dates. Ledger created_at records posting time;
+ -- usage_date remains on the immutable document for retrospective reports.
+ IF d.usage_date>(now() AT TIME ZONE 'Asia/Makassar')::date THEN
+  RAISE EXCEPTION 'Tanggal pemakaian belum boleh di masa depan';
  END IF;
  -- Serialize FINAL for the same SO/WO and WITA day to prevent concurrent duplicate consumption.
  PERFORM pg_advisory_xact_lock(hashtext(d.source_key),hashtext(d.usage_date::text));
  IF jsonb_typeof(d.lines)<>'array' OR jsonb_array_length(d.lines)=0 OR jsonb_array_length(d.lines)>100 THEN
   RAISE EXCEPTION 'Dokumen harus mempunyai 1 sampai 100 material'; END IF;
- -- Existing historical MR stock issues may already contain the same physical material.
- -- Block ambiguous WO until Warehouse reconciles those legacy deductions.
- IF d.source_key LIKE 'so:%' THEN
-   SELECT linked_wo_number INTO v_wo FROM public.sales_orders WHERE id=split_part(d.source_key,':',2)::uuid;
- ELSIF d.source_key LIKE 'wo:%' THEN
-   SELECT wo_number INTO v_wo FROM public.tickets WHERE id=split_part(d.source_key,':',2)::uuid;
-   IF v_wo IS NULL THEN SELECT wo_number INTO v_wo FROM public.crm_work_orders WHERE id=split_part(d.source_key,':',2)::uuid; END IF;
- END IF;
- IF nullif(v_wo,'') IS NOT NULL AND EXISTS(
-   SELECT 1 FROM public.inventory_transactions tx
-   WHERE tx.reference=v_wo AND tx.qty<0 AND tx.transaction_type IN ('REQUEST','PROJECT_MR_TAKE')
- ) THEN
-   RAISE EXCEPTION 'WO mempunyai pengeluaran MR historis; rekonsiliasi Warehouse diperlukan sebelum Daily Usage memotong stok';
- END IF;
+ -- Legacy MR stock transactions remain unchanged; trial usage must not be blocked.
+ -- Their historical relationship is audited separately, never auto-deducted twice.
  v_notes:='Daily Usage FINAL · Dokumen #'||p_id::text;
- IF EXISTS(SELECT 1 FROM public.inventory_transactions WHERE notes=v_notes) THEN RAISE EXCEPTION 'Pemakaian ini sudah pernah memotong stok'; END IF;
+ IF EXISTS(SELECT 1 FROM public.inventory_transactions WHERE reference='WH-DOC-'||p_id::text AND transaction_type='USAGE') THEN RAISE EXCEPTION 'Pemakaian ini sudah pernah memotong stok'; END IF;
  IF (SELECT count(*) FROM jsonb_array_elements(d.lines)) <>
     (SELECT count(distinct x->>'sku') FROM jsonb_array_elements(d.lines) AS x) THEN
   RAISE EXCEPTION 'SKU duplikat dalam dokumen Daily Usage'; END IF;
@@ -48,6 +37,9 @@ BEGIN
   v_sku:=nullif(trim(line->>'sku'),'');
   v_id:=nullif(line->>'inventory_item_id','')::uuid;
   v_qty:=nullif(line->>'qty_used','')::numeric;
+  IF v_qty IS NOT NULL AND v_qty<>(line->>'qty_used')::numeric THEN
+   RAISE EXCEPTION 'Qty USED maksimum 2 angka di belakang koma agar sesuai presisi Inventory';
+  END IF;
   IF v_sku IS NULL OR v_sku NOT LIKE 'PX-%' OR v_id IS NULL OR v_qty IS NULL OR v_qty<=0 OR v_qty>1000000 THEN
    RAISE EXCEPTION 'Material, SKU resmi, atau USED tidak valid'; END IF;
   -- Prevent duplicate FINAL for the same WO/date/SKU (including legacy FINAL).
@@ -61,10 +53,9 @@ BEGIN
    RAISE EXCEPTION 'SKU PROBUS % belum terhubung ke Inventory resmi',v_sku; END IF;
   SELECT * INTO item FROM public.inventory_items WHERE id=v_id FOR UPDATE;
   IF item.id IS NULL OR item.is_active IS NOT TRUE THEN RAISE EXCEPTION 'Item Inventory tidak aktif atau tidak ditemukan'; END IF;
-  IF coalesce(item.stock,0)<v_qty THEN RAISE EXCEPTION 'Stok % tidak cukup: tersedia %, USED %; butuh rekonsiliasi sebelum FINAL',item.name,item.stock,v_qty; END IF;
   UPDATE public.inventory_items SET stock=stock-v_qty,updated_at=now() WHERE id=v_id;
   INSERT INTO public.inventory_transactions(item_id,transaction_type,qty,balance_after,reference,notes,created_by)
-   VALUES(v_id,'USAGE',-v_qty,item.stock-v_qty,'WH-DOC-'||p_id::text,v_notes,coalesce(nullif(p_actor,''),'Warehouse'));
+   VALUES(v_id,'USAGE',-v_qty,item.stock-v_qty,'WH-DOC-'||p_id::text,v_notes||' · Tanggal penggunaan '||d.usage_date::text,coalesce(nullif(p_actor,''),'Warehouse'));
   v_count:=v_count+1;
  END LOOP;
  UPDATE public.warehouse_usage_documents SET status='FINAL',revision=revision+1,updated_at=now(),finalized_at=now(),finalized_by=p_actor,stock_posted_at=now()

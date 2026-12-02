@@ -25,7 +25,9 @@ function buildDailyLedger({items=[],transactions=[],date}){
     else if(previous.length){opening=n(previous.at(-1).balance_after);closing=opening;}
     else if(future.length){opening=n(future[0].balance_after)-n(future[0].qty);closing=opening;}
     else {opening=n(item.stock);closing=opening;quality='no_transaction_history';}
-    if(opening===null||closing===null||opening<0||closing<0)throw Error('Saldo Inventory tidak valid untuk '+String(item.name||item.id));
+    if(opening===null||closing===null)throw Error('Saldo Inventory tidak valid untuk '+String(item.name||item.id));
+    // Trial balances may be negative; keep numeric history and report it transparently.
+    if(opening<0||closing<0)quality='trial_negative';
     const incoming=round(today.reduce((a,t)=>a+Math.max(0,n(t.qty)),0));
     const outgoing=round(today.reduce((a,t)=>a+Math.max(0,-n(t.qty)),0));
     if(Math.abs(round(opening+incoming-outgoing-closing))>0.000001)quality='balance_mismatch';

@@ -29,9 +29,9 @@ test('inventory OUT and USED shown separately, with overlap warning instead of p
  const i=[{...items[0],incoming:3,outgoing:2,closing:58}];const d=projectStock({items:i,usage,start:'2026-11-30',end:'2026-11-30'}).items[0];
  assert.equal(d.projected_closing,53);assert.equal(d.inventory_closing,58);assert.equal(d.used_overlap_risk,true);assert.match(d.used_warning,/OUT/);
 });
-test('zero-stock camera used produces negative projected balance and prominent warning, not silent zero',()=>{
+test('trial zero-stock camera used produces negative projected balance without blocking',()=>{
  const d=projectStock({items,usage,start:'2026-11-30',end:'2026-11-30'}).items[1];
- assert.equal(d.used,1);assert.equal(d.projected_closing,-1);assert.equal(d.inventory_closing,0);assert.equal(d.used_deficit,true);assert.match(d.used_warning,/minus/);
+ assert.equal(d.used,1);assert.equal(d.projected_closing,-1);assert.equal(d.inventory_closing,0);assert.equal(d.used_deficit,true);assert.equal(d.used_warning,'');
 });
 test('drafts and wrong date are ignored; unmatched official SKU reported',()=>{
  const result=projectStock({items,usage:[{usage_date:'2026-11-29',sku:cable,qty_used:2},{usage_date:'2026-11-30',sku:'PX-NOT-ON-STOCK',qty_used:5}],start:'2026-11-30',end:'2026-11-30'});
@@ -49,6 +49,6 @@ test('API is read-only, no SQL or ledger mutation code and UI shows USED in thre
  for(const marker of ["app.get('/api/warehouse/stock-ledger'","app.get('/api/warehouse/weekly-stock'","app.get('/api/warehouse/monthly-out'"])assert.ok(api.includes(marker));
  assert.equal((api.match(/projectStock\(/g)||[]).length,3);
  assert.equal((ui.match(/showUsed:true/g)||[]).length,3);
- assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001P/);
+ assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001P2/);
  const pure=fs.readFileSync('pxl-wh-0001n-used-projection.js','utf8');assert.doesNotMatch(pure,/UPDATE\s+|INSERT\s+|DELETE\s+|db\.update|restFetch\(/i);
 });

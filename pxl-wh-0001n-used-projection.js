@@ -34,7 +34,7 @@ function projectStock({items=[],usage=[],start,end}){
   const projectedEnding=inventoryEnding==null?null:round(inventoryEnding-unpostedBefore-unposted);
   const overlapRisk=unposted>0&&Number(item.outgoing)>0;
   const deficit=projectedEnding!==null&&projectedEnding<0;
-  const warning=deficit?'Saldo laporan minus — perlu rekonsiliasi':overlapRisk?'Periksa kemungkinan USED dan OUT pekerjaan sama':'';
+  const warning=overlapRisk?'Periksa kemungkinan USED dan OUT pekerjaan sama':'';
   if(warning)warning_count++;
   return {...item,used,used_unposted:unposted,used_before:unpostedBefore,inventory_opening:inventoryBeginning,inventory_closing:inventoryEnding,
     projected_opening:projectedOpening,projected_closing:projectedEnding,used_warning:warning,used_overlap_risk:overlapRisk,used_deficit:deficit};
