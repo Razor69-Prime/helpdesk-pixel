@@ -46,11 +46,11 @@ test('future weeks and non-Monday inputs are rejected',()=>{
  assert.throws(()=>buildWeeklyLedger({items,weekStart:'2026-11-24',today:'2026-11-24'}),/Senin/);
  assert.throws(()=>buildWeeklyLedger({items,weekStart:'2026-11-30',today:'2026-11-24'}),/mendatang/);
 });
-test('invalid negative inventory balance is flagged but report still shows other items',()=>{
+test('trial negative stock remains numeric in Weekly without hiding other items',()=>{
  const week=buildWeeklyLedger({items:[{id:'invalid',sku:'PX-Z',name:'Bad',stock:-3},{id:'valid',sku:'PX-Y',name:'Good',stock:2}],transactions:[],weekStart:'2026-11-23',today:'2026-11-23'});
- assert.equal(week.invalid_count,1);
- assert.equal(week.items[0].quality,'invalid_balance');
- assert.equal(week.items[0].closing,null);
+ assert.equal(week.invalid_count,0);
+ assert.equal(week.items[0].quality,'trial_negative');
+ assert.equal(week.items[0].closing,-3);
  assert.equal(week.items[1].closing,2);
 });
 test('daily and weekly UI highlight movement, warning has higher priority',()=>{
@@ -77,6 +77,6 @@ test('weekly is guarded read-only endpoint and browser reloads scripts',()=>{
  assert.match(section,/getInventoryLedgerHistory/);
  assert.match(section,/buildWeeklyLedger/);
  assert.doesNotMatch(section,/app\.(post|patch|put|delete)\(/);
- assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001N/);
- assert.match(html,/pxl-wh-0001i-export\.js\?v=PXL-WH-0001N/);
+ assert.match(html,/pxl-wh-0001-ui\.js\?v=PXL-WH-0001P2/);
+ assert.match(html,/pxl-wh-0001i-export\.js\?v=PXL-WH-0001P2/);
 });

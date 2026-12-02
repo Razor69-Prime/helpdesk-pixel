@@ -2615,8 +2615,8 @@ app.post('/api/warehouse/daily-usage/drafts/:id/finalize',requireAuth,async(req,
   require('./pxl-wh-0001g-draft').normalizeLines(doc.lines,catalog,{final:true});
   const actor=String(req.session.user.name||req.session.user.username||'Warehouse');
   const result=await db.finalizeWarehouseUsageDraft(id,rev,actor);
-  if(!result)return res.status(409).json({error:'Draft sudah berubah. Refresh sebelum finalisasi'});
-  res.json({ok:true,document:result,stock_changed:false,wo_changed:false});
+  if(!result?.ok)return res.status(409).json({error:'Finalisasi stok belum terkonfirmasi. Muat ulang dokumen dan periksa histori Inventory.'});
+  res.json({...result,wo_changed:false});
  }catch(e){res.status(400).json({error:e.message});}
 });
 // PXL-WH-0001C: immutable daily USED records, separate from Inventory OUT/stock.
@@ -2674,7 +2674,8 @@ app.get('/api/warehouse/monthly-out',requireAuth,async(req,res)=>{
     const last=endMap.get(String(item.item_id));
     const movement=sums.get(String(item.item_id))||{incoming:0,outgoing:0};
     const quality=item.quality==='invalid_balance'||last?.quality==='invalid_balance'?'invalid_balance':
-      item.quality==='balance_mismatch'||last?.quality==='balance_mismatch'?'balance_mismatch':item.quality;
+      item.quality==='balance_mismatch'||last?.quality==='balance_mismatch'?'balance_mismatch':
+      item.quality==='trial_negative'||last?.quality==='trial_negative'?'trial_negative':item.quality;
     return {...item,incoming:movement.incoming,outgoing:movement.outgoing,closing:last?.closing??null,quality};
   });
   const overlay=require('./pxl-wh-0001n-used-projection').projectStock({items:periodRows,usage,start:first,end:through});
@@ -2782,76 +2783,43 @@ app.get('/api/material-requests-form', requireAuth, async (req,res)=>{
   catch(e){ res.status(500).json({error:e.message}); }
 });
 
-app.post('/api/material-requests-form', requireAuth, async (req,res)=>{
-  let entry=null;
-  try{
-    const requestedStatus=String(req.body.status||'draft').toLowerCase();
-    const submittedItems=Array.isArray(req.body.items)?req.body.items:[];
-    let effectiveStatus=requestedStatus;
-    let stockAssessment=null;
-
-    if(requestedStatus==='taken'){
-      const inventoryItems=await db.getInventoryItems();
-      stockAssessment=assessMaterialRequestStock(submittedItems,inventoryItems);
-      if(!stockAssessment.ok){
-        return res.status(409).json({error:stockAssessment.error});
-      }
-      if(stockAssessment.pendingWarehouse){
-        effectiveStatus='draft';
-      }
-    }
-
-    entry=await db.insertMRForm({
-      ...req.body,
-      status:effectiveStatus==='taken'?'draft':effectiveStatus,
-      created_by:req.session.user.name
-    });
-
-    let finalEntry=entry;
-
-    if(effectiveStatus==='taken'){
-      const items=(Array.isArray(entry.items)?entry.items:[]).map(i=>({
-        inventory_item_id:i.inventory_item_id||null,
-        qty_out:Number(i.qty_out??i.qty??0)
-      }));
-
-      try{
-        await db.issueInventoryMaterialRequest(
-          entry.id,
-          items,
-          req.session.user.name,
-          entry.wo_number||''
-        );
-        finalEntry=await db.updateMRForm(entry.id,{status:'taken'});
-      }catch(issueError){
-        try{ await db.deleteMRForm(entry.id); }
-        catch(cleanupError){ console.error('MR temporary draft cleanup failed:',cleanupError.message); }
-        entry=null;
-        throw issueError;
-      }
-    }else if(requestedStatus==='taken'&&stockAssessment?.pendingWarehouse){
-      finalEntry={...entry,warehouse_pending:true,warehouse_pending_item_ids:stockAssessment.pendingItemIds};
-    }
-
-    logActivity(req,'material','BUAT MR FORM',`WO: ${req.body.wo_number}`);
-    res.status(201).json(finalEntry);
-  }catch(e){
-    res.status(500).json({error:e.message});
-  }
+// PXL-WH-0001P: MR only records plans/taken/returns. NO Inventory mutation.
+app.post('/api/material-requests-form',requireAuth,async(req,res)=>{
+ try{
+  const status=String(req.body?.status||'draft').toLowerCase();
+  if(!['draft','taken'].includes(status))return res.status(400).json({error:'MR baru hanya boleh Draft atau Diambil'});
+  const items=Array.isArray(req.body?.items)?req.body.items:[];
+  if(status==='taken')require('./pxl-wh-0001p-policy').normalizeMR(items);
+  const hasUnmapped=items.some(i=>!i.inventory_item_id);
+  const effective=status==='taken'&&hasUnmapped?'draft':status;
+  const entry=await db.insertMRForm({...req.body,status:effective,created_by:req.session.user.name});
+  logActivity(req,'material','BUAT MR FORM',`WO: ${req.body.wo_number}`);
+  return res.status(201).json({...entry,stock_changed:false,...(effective==='draft'&&status==='taken'?{warehouse_pending:true}: {})});
+ }catch(e){return res.status(400).json({error:e.message});}
 });
-
-app.patch('/api/material-requests-form/:id', requireAuth, async (req,res)=>{
-  try{
-    const entry=await db.updateMRForm(req.params.id, req.body);
-    res.json(entry);
-  }catch(e){ res.status(500).json({error:e.message}); }
+app.patch('/api/material-requests-form/:id',requireAuth,async(req,res)=>{
+ try{
+  const existing=(await db.getMRForms()).find(x=>String(x.id)===String(req.params.id));
+  if(!existing)return res.status(404).json({error:'MR tidak ditemukan'});
+  const status=String(req.body?.status||existing.status).toLowerCase();
+  const valid=(existing.status==='draft'&&['draft','taken'].includes(status))||(existing.status==='taken'&&status==='returned');
+  if(!valid)return res.status(409).json({error:'Status MR terkunci. Alur: Draft → Taken → Returned. MR tidak mengubah stok.'});
+  const items=Array.isArray(req.body?.items)?req.body.items:existing.items;
+  if(status==='taken')require('./pxl-wh-0001p-policy').normalizeMR(items);
+  if(status==='returned')require('./pxl-wh-0001p-policy').normalizeMR(items,{returnMode:true,previous:existing.items});
+  const entry=await db.updateMRForm(existing.id,{...req.body,items,status});
+  return res.json({...entry,stock_changed:false});
+ }catch(e){return res.status(409).json({error:e.message});}
 });
-
-app.delete('/api/material-requests-form/:id', requireAuth, async (req,res)=>{
-  try{
-    await db.deleteMRForm(req.params.id);
-    res.json({ok:true});
-  }catch(e){ res.status(500).json({error:e.message}); }
+app.delete('/api/material-requests-form/:id',requireAuth,async(req,res)=>{
+ try{
+  if(String(req.session?.user?.role||'').toLowerCase()!=='superadmin')return res.status(403).json({error:'Hanya Superadmin boleh menghapus MR Draft'});
+  const existing=(await db.getMRForms()).find(x=>String(x.id)===String(req.params.id));
+  if(!existing)return res.status(404).json({error:'MR tidak ditemukan'});
+  if(existing.status!=='draft')return res.status(409).json({error:'MR Taken/Returned hanya dapat dibatalkan melalui proses audit, tidak boleh dihapus'});
+  await db.deleteMRForm(existing.id);
+  return res.json({ok:true,stock_changed:false,restored_items:0});
+ }catch(e){return res.status(500).json({error:e.message});}
 });
 
 // ══════════════════════════════════════════
@@ -4306,9 +4274,10 @@ app.post('/api/crm/material-requests/:id/issue',requireRole('manager','admin','s
     if(mr.status==='issued')return res.status(409).json({error:'Material Request sudah pernah dikeluarkan.'});
     const items=(mr.items||[]).map(i=>({inventory_item_id:i.inventory_item_id,qty_out:Number(i.qty||0)}));
     if(items.some(i=>!i.inventory_item_id||i.qty_out<=0))return res.status(400).json({error:'Ada item MR yang belum terhubung ke Inventory atau qty tidak valid.'});
-    const result=await db.issueInventoryMaterialRequest(mr.id,items,req.session.user.name,mr.wo_number||mr.mr_number||'Material Request');
+    // MR is a document-only issue; Inventory is reduced solely on Daily Usage FINAL.
+    const result={stock_changed:false,material_items:items.length,source:'MR'};
     const updated=await db.updateCrmMaterialRequest(mr.id,{status:'issued',issued_by:req.session.user.name,issued_at:new Date().toISOString(),inventory_issue_result:result});
-    logActivity(req,'inventory','KELUARKAN MATERIAL MR',`${mr.mr_number} / ${mr.wo_number||'-'}`);res.json({ok:true,material_request:updated,result});
+    logActivity(req,'mr','SERAH TERIMA MATERIAL MR (TANPA STOK)',`${mr.mr_number} / ${mr.wo_number||'-'}`);res.json({ok:true,material_request:updated,result});
   }catch(e){res.status(400).json({error:e.message})}
 });
 

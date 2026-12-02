@@ -32,7 +32,7 @@ const technicianSummary=record=>(record.technicians||[]).join(', ')||'-';
 const weekShift=(day,days)=>{const d=new Date(day+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);};
 const weekStart=day=>{const d=new Date(day+'T00:00:00Z');return weekShift(day,-((d.getUTCDay()+6)%7));};
 const stockMoved=item=>item.moved===true||Number(item.incoming)>0||Number(item.outgoing)>0||Number(item.used)>0;
-const stockQuality=item=>item.used_warning|| (item.quality==='invalid_balance'?'Perlu rekonsiliasi':item.quality==='balance_mismatch'?'Saldo tidak cocok':item.quality==='verified'?'Sesuai':item.quality==='no_transaction_history'?'Tanpa riwayat':item.quality||'-');
+const stockQuality=item=>item.used_warning|| (item.quality==='invalid_balance'?'Perlu rekonsiliasi':item.quality==='balance_mismatch'?'Saldo tidak cocok':item.quality==='verified'?'Sesuai':item.quality==='trial_negative'?'Saldo Trial Negatif (diizinkan)':item.quality==='no_transaction_history'?'Tanpa riwayat':item.quality||'-');
 const stockColor=item=>item.used_warning||item.quality==='invalid_balance'||item.quality==='balance_mismatch'?'wh-stock-warning':stockMoved(item)?'wh-stock-moved':'';
 const stockLegend=()=>'<div class="wh-tools wh-stock-legend"><span class="wh-stock-moved wh-stock-tag">● Ada IN / OUT / USED</span><span class="wh-stock-warning wh-stock-tag">● Perlu rekonsiliasi saldo</span><span class="wh-muted">Tanpa warna: tidak ada pergerakan.</span></div>';
 const prioritizedStock=items=>[...(items||[])].sort((a,b)=>(Number(b.used)>0)-(Number(a.used)>0)||Number(b.used||0)-Number(a.used||0));
@@ -406,12 +406,12 @@ async function renderUsage(){
   if(!whCan('warehouse_usage_write')||!editingDoc||editingDoc.status!=='DRAFT')return;
   if(dirty){msg.textContent='Simpan revisi Draft terlebih dahulu sebelum finalisasi.';return;}
   if(draftLines.some(x=>!(Number(x.rawQty)>0))){msg.textContent='Isi Qty USED > 0 pada semua baris, atau hapus material yang tidak digunakan sebelum finalisasi.';return;}
-  if(!confirm('Finalisasi '+draftLines.length+' material? Setelah final, data tidak dapat direvisi dan akan muncul di laporan USED.'))return;
+  if(!confirm('Finalisasi '+draftLines.length+' material? USED akan LANGSUNG mengurangi stok Inventory SATU KALI. Pastikan stok tersedia dan material belum pernah diposting. Data FINAL tidak dapat direvisi.'))return;
   const btn=host.querySelector('#wh-used-finalize');btn.disabled=true;
   try{
    const done=await req('POST','daily-usage/drafts/'+editingDoc.id+'/finalize',{revision:editingDoc.revision});
    editingDoc=done.document;dirty=false;drawLines();updateDocumentStatus();await load();
-   msg.textContent='Dokumen #'+editingDoc.id+' FINAL. Pemakaian masuk laporan USED; stok Inventory tetap.';
+   msg.textContent='Dokumen #'+editingDoc.id+' FINAL. '+num(done.posted_items||0)+' item telah dipotong dari stok Inventory dan tercatat pada ledger USAGE.';
   }catch(e){msg.textContent=e.message;updateDocumentStatus();}
  };
  host.querySelector('#wh-used-date').onchange=()=>{
@@ -427,14 +427,14 @@ async function renderUsage(){
 
 async function renderDaily(){
  const host=root().querySelector('#wh-content');
- host.innerHTML='<div class="wh-box"><strong>Daily Stock IN / OUT</strong><p class="wh-muted">Ending laporan = Beginning laporan + IN − OUT − USED FINAL. Saldo Inventory terpisah dan tidak diubah.</p>'+
+ host.innerHTML='<div class="wh-box"><strong>Daily Stock IN / OUT</strong><p class="wh-muted">Ending resmi = Beginning + IN − OUT (transaksi USAGE FINAL termasuk OUT). Kolom USED adalah rincian pemakaian, bukan potongan tambahan. Dokumen historis yang belum dibukukan ditandai rekonsiliasi.</p>'+
  '<div class="wh-tools"><input type="date" class="wh-input" id="wh-date" value="'+esc(date)+'"><button class="wh-btn" id="wh-load">Tampilkan</button></div>'+
  stockLegend()+'<div id="wh-result"></div></div>';
  host.querySelector('#wh-load').onclick=async()=>{
   date=host.querySelector('#wh-date').value;const dest=host.querySelector('#wh-result');dest.textContent='Memuat...';
   try{const data=await req('GET','stock-ledger?date='+encodeURIComponent(date));
    dest.innerHTML=(data.invalid_count?'<p class="wh-muted">Perhatian: '+num(data.invalid_count)+' item perlu rekonsiliasi. Data stok tidak diubah.</p>':'')+
-   '<p class="wh-muted">USED tercatat pada '+num(data.used_item_count||0)+' jenis material FINAL. Jumlah berbeda satuan tidak dijumlahkan. USED mengurangi Ending laporan, tetapi tidak mengubah saldo database Inventory.</p>'+
+   '<p class="wh-muted">USED tercatat pada '+num(data.used_item_count||0)+' jenis material FINAL. Jumlah berbeda satuan tidak dijumlahkan. USED FINAL baru mengurangi Inventory satu kali; USED historis yang belum dibukukan tetap ditampilkan sebagai selisih rekonsiliasi.</p>'+
    (data.used_unmatched_count?'<p class="wh-muted">Perhatian: '+num(data.used_unmatched_count)+' SKU USED tidak ditemukan pada katalog stok resmi.</p>':'')+
    (data.used_warning_count?'<p class="wh-muted">'+num(data.used_warning_count)+' item perlu rekonsiliasi USED/OUT atau saldo minus.</p>':'')+
    '<p class="wh-muted">Material dengan USED tampil paling atas. Ending laporan berbeda dari Ending Inventory bila USED belum dibukukan sebagai mutasi.</p>'+
@@ -445,7 +445,7 @@ async function renderDaily(){
 async function renderWeekly(){
  const host=root().querySelector('#wh-content');
  const monday=weekStart(date);
- host.innerHTML='<div class="wh-box"><strong>Weekly Stock IN / OUT</strong><p class="wh-muted">Pilih tanggal apa pun dalam minggu; periode dihitung Senin–Minggu. Beginning/Ending laporan menghitung USED FINAL kumulatif; Ending Inventory tetap ditampilkan terpisah.</p>'+
+ host.innerHTML='<div class="wh-box"><strong>Weekly Stock IN / OUT</strong><p class="wh-muted">Pilih tanggal apa pun dalam minggu; periode dihitung Senin–Minggu. Beginning/Ending mengikuti ledger Inventory; USED FINAL baru sudah termasuk OUT, tanpa pengurangan kedua. Data lama yang belum dibukukan ditandai.</p>'+
  '<div class="wh-tools"><input type="date" class="wh-input" id="wh-week-start" value="'+esc(monday)+'" aria-label="Pilih minggu laporan"><button class="wh-btn" id="wh-week-load">Tampilkan Minggu</button></div>'+
  stockLegend()+'<div id="wh-week-result"></div></div>';
  host.querySelector('#wh-week-load').onclick=async()=>{
@@ -466,7 +466,7 @@ async function renderWeekly(){
 }
 async function renderMonthly(){
  const host=root().querySelector('#wh-content');
- host.innerHTML='<div class="wh-box"><strong>Monthly Stock IN / OUT / USED</strong><p class="wh-muted">Saldo laporan menghitung USED FINAL kumulatif; saldo asli Inventory tetap terpisah. Periksa material yang memiliki OUT dan USED agar tidak terhitung ganda.</p>'+
+ host.innerHTML='<div class="wh-box"><strong>Monthly Stock IN / OUT / USED</strong><p class="wh-muted">Ending mengikuti ledger Inventory, dengan USED FINAL baru tercatat satu kali sebagai OUT. Dokumen historis tetap memerlukan rekonsiliasi.</p>'+
  '<div class="wh-tools"><input type="month" class="wh-input" id="wh-month" value="'+esc(month)+'"><button class="wh-btn" id="wh-load">Tampilkan</button></div>'+stockLegend()+'<div id="wh-result"></div></div>';
  host.querySelector('#wh-load').onclick=async()=>{
   month=host.querySelector('#wh-month').value;const dest=host.querySelector('#wh-result');dest.textContent='Memuat...';

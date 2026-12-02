@@ -52,15 +52,13 @@ test('sufficient inventory can still be issued immediately',()=>{
   assert.equal(result.canIssue,true);
 });
 
-test('MR POST checks stock before insert and removes temporary draft if issuing unexpectedly fails',()=>{
-  const start=server.indexOf("app.post('/api/material-requests-form'");
-  const end=server.indexOf("app.patch('/api/material-requests-form/:id'",start);
-  assert.ok(start>=0&&end>start,'MR POST route must be present');
-  const route=server.slice(start,end);
-  const assessAt=route.indexOf('assessMaterialRequestStock');
-  const insertAt=route.indexOf('db.insertMRForm');
-  assert.ok(assessAt>=0&&insertAt>=0&&assessAt<insertAt,'stock assessment must happen before MR insert');
-  assert.match(route,/await db\.deleteMRForm\(entry\.id\)/,'failed issue must clean the temporary draft');
+test('MR POST no longer checks/decreases Inventory; Daily Usage FINAL owns consumption',()=>{
+ const start=server.indexOf("app.post('/api/material-requests-form'");
+ const end=server.indexOf("app.patch('/api/material-requests-form/:id'",start);
+ assert.ok(start>=0&&end>start);
+ const route=server.slice(start,end);
+ assert.doesNotMatch(route,/assessMaterialRequestStock|issueInventoryMaterialRequest|deleteMRForm/);
+ assert.match(route,/stock_changed:false/);
 });
 
 test('MR UI explains when a taken request is downgraded to Draft Menunggu Gudang',()=>{

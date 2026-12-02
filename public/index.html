@@ -12296,7 +12296,7 @@ function renderMRList(){
           ${isMRForm?`<span style="font-size:11px;padding:2px 8px;border-radius:99px;background:${m.status==='taken'?'var(--amber)':m.status==='returned'?'var(--green)':'var(--muted)'}18;color:${m.status==='taken'?'var(--amber)':m.status==='returned'?'var(--green)':'var(--muted)'}">${m.status==='taken'?'📦 Diambil':m.status==='returned'?'✅ Dikembalikan':'Draft'}</span>`:''}
           ${isMRForm?`
           <button class="btn sm" onclick="exportMRPDF('${m.id}')">📄 PDF</button>
-          ${hasMRPermission('material_request_edit')?(m.status==='taken'
+          ${hasMRPermission('material_request_edit')&&m.status!=='returned'?(m.status==='taken'
             ?`<button class="btn sm" style="background:var(--teal)18;color:var(--teal);border-color:var(--teal)" onclick="showMRForm('${m.id}')">✏️ Update Pengembalian</button>`
             :`<button class="btn sm" onclick="showMRForm('${m.id}')">✏️ Edit</button>`):''}
           ${currentUser.role==='superadmin'?`<button class="btn sm danger" onclick="deleteMRFormRecord('${m.id}')">🗑️ Hapus</button>`:''}
@@ -12311,12 +12311,13 @@ async function deleteMRFormRecord(id){
   if(currentUser.role!=='superadmin'){alert('Hapus Material Request hanya untuk Super Admin.');return;}
   const mr=mrData.find(x=>x.id===id);
   const label=mr?.wo_number?` untuk WO ${mr.wo_number}`:'';
-  if(!confirm(`Hapus Material Request${label}? Stok Inventory yang pernah dikeluarkan akan dikembalikan otomatis.`)) return;
+  if(mr?.status!=='draft'){alert('MR yang sudah Diambil/Dikembalikan tidak boleh dihapus.');return;}
+  if(!confirm(`Hapus Draft Material Request${label}? Tidak memengaruhi stok.`)) return;
   try{
     const result=await api('DELETE','/material-requests-form/'+id);
     mrData=mrData.filter(x=>x.id!==id);
     renderMRList();
-    alert(`Material Request berhasil dihapus. ${result.restored_items||0} item Inventory dikembalikan.`);
+    alert('Draft Material Request dihapus. Stok Inventory tidak berubah.');
   }catch(e){alert('Gagal menghapus Material Request: '+e.message);}
 }
 
@@ -13312,7 +13313,7 @@ setInterval(()=>{
 <script src="/report-center-nav.js?v=PXL-RPT-0009B" defer></script>
 <script src="/pxl-urg-0116b-warehouse-ui.js?v=PXL-URG-0116B"></script>
 <script src="/pxl-wh-0001d-matching.js?v=PXL-WH-0001J"></script>
-<script src="/pxl-wh-0001i-export.js?v=PXL-WH-0001N"></script>
-<script src="/pxl-wh-0001-ui.js?v=PXL-WH-0001N"></script>
+<script src="/pxl-wh-0001i-export.js?v=PXL-WH-0001P2"></script>
+<script src="/pxl-wh-0001-ui.js?v=PXL-WH-0001P2"></script>
 </body>
 </html>
