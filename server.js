@@ -5835,6 +5835,9 @@ require('./pxl-attendance-api')(app,{db,requireAuth,logActivity,cloudinaryReady,
 // PXL-RPT-0001 — Superadmin-only, read-only Report Center.
 require('./report-center-api').install(app,{db,requireAuth,reportSvc});
 
+// PXL-CORP-0007A — independent monitoring routes.
+require('./pxl-corp-0007a-api')(app,{db,requireAuth});
+
 // SPA fallback harus berada setelah seluruh route API/report.
 app.get('*', (req, res) => res.sendFile(path.join(__dirname,'public','index.html')));
 
