@@ -1,6 +1,6 @@
 'use strict';
 // PXL-CORP-0007C2A: isolated OAuth and read-only Gmail evidence preview.
-// No Gmail mutations, no prospect writes, no secrets in repository.
+// Gmail GET only; explicit manual sync may update validated monitoring records, never CRM or Gmail.
 const fs=require('node:fs/promises'),path=require('node:path'),crypto=require('node:crypto');
 const SCOPE='https://www.googleapis.com/auth/gmail.readonly';
 const ACCOUNT='corporate.pixelsolusindo@gmail.com';
@@ -30,9 +30,21 @@ async function privateJson(file){
  if(!st.isFile()||st.isSymbolicLink()||(st.mode&0o077)!==0||(typeof process.getuid==='function'&&st.uid!==process.getuid()))throw err(503,'File konfigurasi Gmail harus privat dan milik akun aplikasi.');
  return JSON.parse(await fs.readFile(file,'utf8'));
 }
+function followupAfter(sentAt){
+ const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Makassar',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(sentAt));
+ const d=new Date(day+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+7);return d.toISOString().slice(0,10);
+}
+function planSent(row,evidence,actor,core){
+ if(!['approved','sent'].includes(row.status))return null;
+ if(!validId(evidence.messageId)||!validId(evidence.threadId)||!Number.isFinite(Date.parse(evidence.sentAt)))return null;
+ if((row.message_id&&row.message_id!==evidence.messageId)||(row.thread_id&&row.thread_id!==evidence.threadId))return null;
+ if(row.status==='sent')return null;
+ const patch=core.update({status:'sent',message_id:evidence.messageId,thread_id:evidence.threadId,followup_date:row.followup_date||followupAfter(evidence.sentAt),checklist:{sent:{done:true,note:'Bukti Gmail SENT terverifikasi: '+evidence.messageId}}},row,actor);
+ patch.sent_at=evidence.sentAt;return patch;
+}
 function install(app,{db,requireAuth,guard,rest,core,fetcher=globalThis.fetch,root=ROOT}){
  const pending=new Map();
- const configFile=path.join(root,'client.json'),tokenFile=path.join(root,'token.json');
+ const configFile=path.join(root,'client.json'),tokenFile=path.join(root,'token.json'),syncFile=path.join(root,'last-sync.json');
  let previewRunning=false;
  const sendError=(res,e)=>res.status(e.status||503).json({error:e.status?e.message:'Integrasi Gmail belum tersedia. Periksa konfigurasi/otorisasi.'});
  const route=fn=>async(req,res)=>{res.set('Cache-Control','no-store');try{await fn(req,res)}catch(e){sendError(res,e)}};
@@ -65,14 +77,15 @@ function install(app,{db,requireAuth,guard,rest,core,fetcher=globalThis.fetch,ro
   if(String(profile.emailAddress).toLowerCase()!==ACCOUNT)throw err(403,'Akun Gmail corporate tidak cocok.');
   return x.access_token;
  }
- async function store(t){
+ async function store(t,target=tokenFile){
   const tmp=path.join(root,'.token-'+random());
-  try{await fs.writeFile(tmp,JSON.stringify(t),{mode:0o600,flag:'wx'});await fs.rename(tmp,tokenFile)}finally{await fs.unlink(tmp).catch(()=>{})}
+  try{await fs.writeFile(tmp,JSON.stringify(t),{mode:0o600,flag:'wx'});await fs.rename(tmp,target)}finally{await fs.unlink(tmp).catch(()=>{})}
  }
  app.get(PREFIX+'/status',requireAuth,guard,route(async(req,res)=>{
   const c=await config();let stored=false;
   if(c){try{const t=await privateJson(tokenFile);stored=t.account===ACCOUNT&&t.scope===SCOPE&&!!t.refresh_token}catch(e){if(e.code!=='ENOENT')throw e}}
-  res.json({configured:!!c,authorizationStored:stored,account:ACCOUNT,scope:SCOPE});
+  let lastSync=null;if(c){try{lastSync=await privateJson(syncFile)}catch(e){if(e.code!=='ENOENT')throw e}}
+  res.json({configured:!!c,authorizationStored:stored,account:ACCOUNT,scope:SCOPE,lastSync});
  }));
  app.post(PREFIX+'/connect',requireAuth,guard,route(async(req,res)=>{
   const c=await config();if(!c)throw err(503,'OAuth Client belum dikonfigurasi di server.');
@@ -105,14 +118,14 @@ function install(app,{db,requireAuth,guard,rest,core,fetcher=globalThis.fetch,ro
   }catch{return page(503,false)}
  });
  app.post(PREFIX+'/check',requireAuth,guard,route(async(req,res)=>{await access();res.json({connected:true,account:ACCOUNT,checkedAt:new Date().toISOString()})}));
- app.post(PREFIX+'/preview',requireAuth,guard,route(async(req,res)=>{
+ async function scan(req,res,apply){
   if(previewRunning)throw err(409,'Pemeriksaan Gmail masih berjalan.');
   previewRunning=true;
   try{
    const a=await access();
-   const rows=await rest('GET','/pxl_corp_prospects?select=id,email,company_name,status,message_id,thread_id&order=id.asc&limit=101');
+   const rows=await rest('GET','/pxl_corp_prospects?order=id.asc&limit=101');
    if(!Array.isArray(rows)||rows.length>100)throw err(409,'Preview batch dibatasi 100 prospect. Tidak ada data yang diubah.');
-   const results=[];
+   const results=[],plans=[];
    for(const row of rows){
     if(['closed','converted','do_not_contact'].includes(row.status))continue;
     const email=String(row.email||'').toLowerCase();if(!/^[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email))continue;
@@ -125,10 +138,31 @@ function install(app,{db,requireAuth,guard,rest,core,fetcher=globalThis.fetch,ro
     const later=(thread.messages||[]).filter(x=>Number(x.internalDate)>Number(m.internalDate)&&!x.labelIds?.includes('SENT')&&!x.labelIds?.includes('DRAFT'));
     const delivery= later.some(x=>/delivery status notification|undeliver|delivery failure|mail delivery failed/i.test(header(x,'Subject'))||emailList(header(x,'From')).some(v=>/^(mailer-daemon|postmaster)@/.test(v)));
     const response=later.some(x=>emailList(header(x,'From')).includes(email));
-    results.push({company:row.company_name,email,status:delivery?'delivery_review':response?'reply_review':'sent_verified',messageId:m.id,threadId:m.threadId,sentAt:new Date(Number(m.internalDate)).toISOString()});
+    const evidence={company:row.company_name,email,status:delivery?'delivery_review':response?'reply_review':'sent_verified',messageId:m.id,threadId:m.threadId,sentAt:new Date(Number(m.internalDate)).toISOString()};
+    results.push(evidence);
+    // Do not automatically interpret ambiguous DSNs or replies; record only unambiguous SENT.
+    // On failure/reply evidence, leave the entire prospect unchanged for manual review.
+    if(apply&&evidence.status==='sent_verified'){
+     try{const patch=planSent(row,evidence,req.pxlCorpActor,core);if(patch)plans.push({row,patch,evidence});else evidence.applied='unchanged'}catch{evidence.applied='review_required'}
+    }
    }
-   res.json({checkedAt:new Date().toISOString(),mode:'preview_only',rows:results});
+   // Complete all Gmail reads before any database write. Optimistic revision guard preserves concurrent edits.
+   let updated=0,failed=0;
+   if(apply)for(const p of plans){
+    try{
+     if(!/^[0-9a-f-]{36}$/i.test(p.row.id)||!Number.isSafeInteger(p.row.revision))throw Error('Invalid row');
+     const changed=await rest('PATCH','/pxl_corp_prospects?id=eq.'+p.row.id+'&revision=eq.'+p.row.revision+'&status=eq.approved',p.patch);
+     if(!Array.isArray(changed)||changed.length!==1)throw Error('Conflict');
+     p.evidence.applied='updated';updated++;
+    }catch{p.evidence.applied='failed';failed++}
+   }
+   const checkedAt=new Date().toISOString();
+   let historySaved=true;
+   if(apply){try{await store({checkedAt,updated,failed,review:results.filter(x=>['delivery_review','reply_review','review_required'].includes(x.status)||x.applied==='review_required').length},syncFile)}catch{historySaved=false}}
+   res.json({checkedAt,mode:apply?'manual_sync':'preview_only',rows:results,updated,failed,historySaved});
   }finally{previewRunning=false}
- }));
+ }
+ app.post(PREFIX+'/preview',requireAuth,guard,route((req,res)=>scan(req,res,false)));
+ app.post(PREFIX+'/sync',requireAuth,guard,route((req,res)=>scan(req,res,true)));
 }
-module.exports={install,verifiedSent,scopeOk,validId,SCOPE,ACCOUNT,REDIRECT};
+module.exports={install,verifiedSent,scopeOk,validId,SCOPE,ACCOUNT,REDIRECT,planSent,followupAfter};
