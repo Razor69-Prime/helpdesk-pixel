@@ -16,6 +16,7 @@ module.exports=function install(app,{db,requireAuth}){
   const u=req.session?.user;if(!core.canView(u)||!u.id)return res.status(403).json({error:'Corporate Outreach hanya untuk Superadmin.'});
   try{const users=await db.getUsers();const current=users.find(x=>String(x.id)===String(u.id));if(!core.canView(current))return res.status(403).json({error:'Akses Corporate Outreach ditolak.'});req.pxlCorpActor=current;res.set('Cache-Control','no-store');return next();}catch{return res.status(503).json({error:'Verifikasi akun tidak tersedia.'});}
  }
+ require('./pxl-corp-0007c2-gmail').install(app,{db,requireAuth,guard,rest,core});
  const wrap=fn=>async(req,res)=>{try{await fn(req,res)}catch(e){res.status(e.status||503).json({error:e.status?e.message:'Corporate Outreach belum tersedia. Periksa migration/database.'})}};
  async function read(id){if(!uid(id)){const e=Error('ID tidak valid');e.status=400;throw e;}const rows=await rest('GET','/pxl_corp_prospects?id=eq.'+id+'&limit=1');if(!rows.length){const e=Error('Prospect tidak ditemukan');e.status=404;throw e;}return rows[0];}
  app.get(prefix,requireAuth,guard,wrap(async(req,res)=>{const rows=[];for(let offset=0;offset<10000;offset+=500){const page=await rest('GET','/pxl_corp_prospects?order=id.asc&limit=500&offset='+offset);rows.push(...page);if(page.length<500){res.json({rows,summary:core.summary(rows,core.today()),checklist:core.CHECKLIST,next:core.NEXT,cc:core.CC});return;}}throw Error('Batas monitoring tercapai');}));
