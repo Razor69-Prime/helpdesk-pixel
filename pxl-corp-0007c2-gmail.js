@@ -60,7 +60,7 @@ function install(app,{db,requireAuth,guard,rest,core,fetcher=globalThis.fetch,ro
   return r.json();
  }
  async function gmail(access,p,query={}){
-  if(!/^\/(profile|messages|messages\/[a-zA-Z0-9_-]+|threads\/[a-zA-Z0-9_-]+)$/.test(p))throw err(400,'Operasi Gmail tidak diizinkan.');
+  if(!/^\/(profile|messages|messages\/[a-zA-Z0-9_-]+|threads\/[a-zA-Z0-9_-]+|drafts|drafts\/[a-zA-Z0-9_-]+)$/.test(p))throw err(400,'Operasi Gmail tidak diizinkan.');
   const url=new URL('https://gmail.googleapis.com/gmail/v1/users/me'+p);
   for(const [k,v] of Object.entries(query))url.searchParams.set(k,String(v));
   const r=await fetcher(url,{method:'GET',headers:{Authorization:'Bearer '+access},signal:AbortSignal.timeout(15000),redirect:'error'});
@@ -162,6 +162,14 @@ function install(app,{db,requireAuth,guard,rest,core,fetcher=globalThis.fetch,ro
    res.json({checkedAt,mode:apply?'manual_sync':'preview_only',rows:results,updated,failed,historySaved});
   }finally{previewRunning=false}
  }
+ const checklistScan=async(req,res,apply)=>{
+  if(previewRunning)throw err(409,'Pemeriksaan Gmail masih berjalan.');
+  previewRunning=true;
+  try{res.json(await require('./pxl-corp-0007c4-checklist').collect({gmail,access,rest,account:ACCOUNT,cc:CC,followupAfter,core,actor:req.pxlCorpActor,apply}));}
+  finally{previewRunning=false}
+ };
+ app.post(PREFIX+'/checklist/preview',requireAuth,guard,route((req,res)=>checklistScan(req,res,false)));
+ app.post(PREFIX+'/checklist/sync',requireAuth,guard,route((req,res)=>checklistScan(req,res,true)));
  app.post(PREFIX+'/preview',requireAuth,guard,route((req,res)=>scan(req,res,false)));
  app.post(PREFIX+'/sync',requireAuth,guard,route((req,res)=>scan(req,res,true)));
 }
