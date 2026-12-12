@@ -1,5 +1,5 @@
 'use strict';
-// C4: historical Gmail evidence only; never grants approval or advances monitoring status.
+// C5: unified manual evidence sync; never grants approval. C4 behavior remains default for compatibility.
 const SUBJECT='Perkenalan Perusahaan & Penawaran Kerja Sama – Pixel Solusindo';
 const PDFS=['PXL-CORP-0004_R2_Product_Catalog_No_Price.pdf','PXL-CORP-0004_R2_Corporate_Profile_and_Solutions.pdf'];
 const ID=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,160}$/.test(v);
@@ -25,12 +25,12 @@ function sentEvidence(m,thread,email,account){
  if(!Array.isArray(thread.messages)||!thread.messages.some(x=>x.id===m.id))throw err(503,'Thread Gmail tidak lengkap; database tidak diubah.');
  const later=thread.messages.filter(x=>timestamp(x)&&Number(x.internalDate)>Number(m.internalDate)&&!x.labelIds?.includes('SENT')&&!x.labelIds?.includes('DRAFT'));
  const delivery=later.filter(x=>/delivery status notification|undeliver|delivery failure|mail delivery failed|returned to sender/i.test(header(x,'Subject'))||mail(header(x,'From')).some(v=>/^(mailer-daemon|postmaster)@/.test(v)));
- const replies=later.filter(x=>!delivery.includes(x)&&mail(header(x,'From')).includes(email));
+ const replies=later.filter(x=>!delivery.includes(x)&&!x.labelIds?.includes('SPAM')&&!x.labelIds?.includes('TRASH')&&(!header(x,'Auto-Submitted')||header(x,'Auto-Submitted').toLowerCase()==='no')&&mail(header(x,'From')).includes(email)&&ID(x.id)).sort((a,b)=>Number(a.internalDate)-Number(b.internalDate));
  const other=later.some(x=>!delivery.includes(x)&&!replies.includes(x)&&!mail(header(x,'From')).includes(account));
  const status=delivery.length?'delivery_review':replies.length?'reply_review':other?'thread_review':'sent_verified';
- return {kind:'sent',status,messageId:m.id,threadId:m.threadId,sentAt:new Date(Number(m.internalDate)).toISOString(),pdfs:PDFS.every(x=>attachments(m.payload).has(x)),replyId:replies.find(x=>ID(x.id))?.id||null,deliveryId:delivery.find(x=>ID(x.id))?.id||null};
+ return {kind:'sent',status,messageId:m.id,threadId:m.threadId,sentAt:new Date(Number(m.internalDate)).toISOString(),pdfs:PDFS.every(x=>attachments(m.payload).has(x)),replyId:replies[0]?.id||null,repliedAt:replies.length?new Date(Number(replies[0].internalDate)).toISOString():null,deliveryId:delivery.find(x=>ID(x.id))?.id||null};
 }
-function buildPatch(row,e,actor,core,followupAfter){
+function buildPatch(row,e,actor,core,followupAfter,unified=false){
  if(skip.has(row.status))return null;
  const input={},checks={};
  const current=row.checklist||{};
@@ -42,7 +42,7 @@ function buildPatch(row,e,actor,core,followupAfter){
   if(!row.message_id)input.message_id=e.messageId;
   if(!row.thread_id)input.thread_id=e.threadId;
   checked('sent','Gmail SENT terverifikasi: '+e.messageId+' | '+e.sentAt);
-  if(e.status==='reply_review'&&e.replyId)checked('response','Balasan Gmail terdeteksi: '+e.replyId+'; review isi dan status manual.');
+  if(e.status==='reply_review'&&e.replyId)checked('response','Balasan Gmail terdeteksi: '+e.replyId+(e.repliedAt?' | '+e.repliedAt:'')+'; review isi dan status manual.');
   else if(e.status==='delivery_review')noteOnly('response','Notifikasi kegagalan/penerusan terdeteksi: '+(e.deliveryId||'thread')+'; review manual.');
   else if(e.status==='thread_review')noteOnly('response','Ada pesan masuk dalam thread; review manual.');
   // Follow-up only for clear SENT, never for a failure/reply or closed/bounced prospect.
@@ -57,13 +57,18 @@ function buildPatch(row,e,actor,core,followupAfter){
  if(e.pdfs)noteOnly('attachments','Kedua PDF marketing kit terdeteksi dari nama/MIME/ukuran lampiran; review isi tetap manual.');
  if(Object.keys(checks).length)input.checklist=checks;
  const recordTime=e.kind==='sent'&&!row.sent_at;
- if(!Object.keys(input).length&&!recordTime)return null;
- // Use existing validator. No approval, source, contact, template review or status changes.
+ const recordReply=unified&&e.kind==='sent'&&e.status==='reply_review'&&ID(e.replyId)&&Number.isFinite(Date.parse(e.repliedAt))&&Date.parse(e.repliedAt)>Date.parse(e.sentAt)&&!row.replied_at;
+ // Preserve existing approval gate and normal transitions. Historical evidence never fabricates approval.
+ if(unified&&e.kind==='sent'&&e.status==='sent_verified'&&row.status==='approved'&&['contact','duplicate','template','attachments','cc','approval'].every(k=>current[k]?.done===true)&&row.source_url)input.status='sent';
+ if(unified&&e.kind==='sent'&&e.status==='reply_review'&&row.status==='sent'&&(recordReply||row.replied_at)&&row.source_url&&current.contact?.done===true)input.status='replied';
+ if(!Object.keys(input).length&&!recordTime&&!recordReply)return null;
  const patch=core.update(input,row,actor);
- if(recordTime)patch.sent_at=e.sentAt; // factual historical time, independent of approval stage
+ if(recordTime)patch.sent_at=e.sentAt;
+ if(recordReply)patch.replied_at=e.repliedAt;
+ else if(input.status==='replied'&&row.replied_at)delete patch.replied_at;
  return patch;
 }
-async function collect({gmail,access,rest,account,cc,followupAfter,core,actor,apply}){
+async function collect({gmail,access,rest,account,cc,followupAfter,core,actor,apply,unified=false}){
  const token=await access();
  const rows=await rest('GET','/pxl_corp_prospects?order=id.asc&limit=101');
  if(!Array.isArray(rows)||rows.length>100)throw err(409,'Maksimal 100 prospect; database tidak diubah.');
@@ -102,7 +107,7 @@ async function collect({gmail,access,rest,account,cc,followupAfter,core,actor,ap
   const result={...item,...e,monitoringStatus:row.status};results.push(result);
   if(!UUID(row.id)||!Number.isSafeInteger(row.revision)){result.action='review_required';continue}
   try{
-   const patch=buildPatch(row,e,actor,core,followupAfter);
+   const patch=buildPatch(row,e,actor,core,followupAfter,unified);
    if(patch){plans.push({row,patch,result});result.action='ready'}
    else result.action='unchanged_or_review';
   }catch{result.action='review_required'}

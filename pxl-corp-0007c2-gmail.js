@@ -165,7 +165,11 @@ function install(app,{db,requireAuth,guard,rest,core,fetcher=globalThis.fetch,ro
  const checklistScan=async(req,res,apply)=>{
   if(previewRunning)throw err(409,'Pemeriksaan Gmail masih berjalan.');
   previewRunning=true;
-  try{res.json(await require('./pxl-corp-0007c4-checklist').collect({gmail,access,rest,account:ACCOUNT,cc:CC,followupAfter,core,actor:req.pxlCorpActor,apply}));}
+  try{
+   const result=await require('./pxl-corp-0007c4-checklist').collect({gmail,access,rest,account:ACCOUNT,cc:CC,followupAfter,core,actor:req.pxlCorpActor,apply,unified:true});
+   if(apply){try{await store({checkedAt:result.checkedAt,updated:result.updated,failed:result.failed,review:result.rows.filter(x=>/review/.test(x.status)||x.action==='review_required').length,mode:'unified'},syncFile);result.historySaved=true}catch{result.historySaved=false}}
+   res.json(result);
+  }
   finally{previewRunning=false}
  };
  app.post(PREFIX+'/checklist/preview',requireAuth,guard,route((req,res)=>checklistScan(req,res,false)));
