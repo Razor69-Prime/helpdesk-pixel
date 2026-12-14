@@ -1,7 +1,7 @@
 'use strict';
 // PXL-CORP-0007C7 — isolated manual contact register. No outbound messaging API.
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
-const {DatabaseSync}=require('node:sqlite');
+const {spawnSync}=require('node:child_process');
 const HOME=path.join(os.homedir(),'.pixelapps-corporate-wa-v1','contacts.sqlite');
 const bad=(message,status=400)=>Object.assign(Error(message),{status});
 const idOk=x=>/^PXL-CORP-\d{5,10}$/.test(String(x||''));
@@ -18,9 +18,21 @@ function checkPrivate(file){
  const dir=fs.lstatSync(path.dirname(file)),f=fs.lstatSync(file),uid=process.getuid();
  if(!dir.isDirectory()||dir.isSymbolicLink()||dir.uid!==uid||(dir.mode&0o077)||!f.isFile()||f.isSymbolicLink()||f.uid!==uid||(f.mode&0o077))throw bad('Penyimpanan WA tidak aman.',503);
 }
-function open(file){checkPrivate(file);const db=new DatabaseSync(file);db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;');return db}
-const sql='CREATE TABLE contacts(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data))) STRICT; CREATE TABLE history(seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, prospect_id TEXT NOT NULL REFERENCES contacts(id), at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, channel TEXT NOT NULL, note TEXT NOT NULL, details TEXT NOT NULL CHECK(json_valid(details))) STRICT; CREATE INDEX history_contact ON history(prospect_id,seq DESC);';
-function transaction(db,fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result}catch(e){db.exec('ROLLBACK');throw e}}
+// The deployed Node 18 runtime has no node:sqlite. Use the system Python
+// SQLite bridge; no dependencies, credentials, shell or arbitrary SQL.
+function bridge(file,op,payload={}){
+ checkPrivate(file);
+ const r=spawnSync('/usr/bin/python3',['-I',path.join(__dirname,'pxl-corp-0007c7-wa-sqlite.py'),op,file],{
+  input:JSON.stringify(payload),encoding:'utf8',timeout:10000,maxBuffer:16*1024*1024,
+  env:{PATH:'/usr/bin:/bin',LANG:'C.UTF-8'}
+ });
+ if(r.error||r.status!==0)throw bad('Penyimpanan WA tidak tersedia; refresh sebelum mencoba lagi.',503);
+ let result;try{result=JSON.parse(r.stdout)}catch{throw bad('Respons penyimpanan WA tidak valid.',503)}
+ if(!result||result.ok!==true)throw bad(result?.error||'Penyimpanan WA tidak tersedia.',[400,404,409,503].includes(result?.status)?result.status:503);
+ return result.value;
+}
+function open(file){checkPrivate(file);return {file,close(){}}}
+function integrity(db){return bridge(db.file,'integrity')}
 function init(file,seed){
  if(!Array.isArray(seed)||!seed.length||seed.length>10000)throw bad('Seed tidak valid.');
  const ids=new Set();const data=seed.map(x=>{
@@ -31,12 +43,11 @@ function init(file,seed){
  });
  if(fs.existsSync(file))throw bad('Database WA sudah ada; seed tidak boleh overwrite.',409);
  fs.mkdirSync(path.dirname(file),{mode:0o700,recursive:true});fs.closeSync(fs.openSync(file,'wx',0o600));
- const db=open(file);try{db.exec(sql);transaction(db,()=>{const ins=db.prepare('INSERT INTO contacts VALUES(?,?,?)');for(const r of data)ins.run(r.id,1,JSON.stringify(r))});return data.length}finally{db.close()}
+ return bridge(file,'init',{rows:data});
 }
-function rows(db){return db.prepare('SELECT data FROM contacts ORDER BY id').all().map(x=>JSON.parse(x.data))}
-function one(db,id){if(!idOk(id))throw bad('Prospect ID tidak valid.');const x=db.prepare('SELECT data FROM contacts WHERE id=?').get(id);if(!x)throw bad('Prospect tidak ditemukan.',404);return JSON.parse(x.data)}
-function save(db,row){db.prepare('UPDATE contacts SET revision=?,data=? WHERE id=?').run(row.revision,JSON.stringify(row),row.id)}
-function history(db,id,offset=0){one(db,id);return db.prepare('SELECT seq,event_id,at,actor,action,channel,note,details FROM history WHERE prospect_id=? ORDER BY seq DESC LIMIT 50 OFFSET ?').all(id,offset).map(x=>({...x,details:JSON.parse(x.details)}))}
+function rows(db){return bridge(db.file,'rows')}
+function one(db,id){if(!idOk(id))throw bad('Prospect ID tidak valid.');return bridge(db.file,'one',{id})}
+function history(db,id,offset=0){if(!idOk(id))throw bad('Prospect ID tidak valid.');return bridge(db.file,'history',{id,offset})}
 const introduction=name=>'Yth. Bapak/Ibu Tim '+name+'.\n\nPerkenalkan, kami dari Pixel Solusindo – CV Cipta Kreasitama, penyedia solusi teknologi dan infrastruktur IT di Bali.\n\nLayanan kami meliputi CCTV & Security Solutions, AI System, Network Infrastructure, Smart Technology Solutions, Managed IT Services & Maintenance, Digital Video Display, serta IT Equipment Procurement.\n\nSesuai izin komunikasi yang telah diberikan, kami ingin memperkenalkan layanan kami sebagai calon mitra teknologi. Apabila berkenan, kami dapat menyampaikan company profile lebih lengkap.\n\nTerima kasih.\nPixel Solusindo\nwww.pixelsolusindo.com\n\nJika tidak berkenan menerima informasi lanjutan, silakan informasikan kepada kami.';
 const localBlocked=r=>['Hold','Rejected'].includes(r.masterApproval)||r.consent==='Opted Out'||r.status==='Do Not Contact';
 function canChat(r,all,blocked){return !blocked&&!localBlocked(r)&&r.verification==='Confirmed'&&!!r.wa&&!!r.source&&!!r.verificationProof&&r.consent==='Opted In'&&!!r.consentProof&&r.approved===true&&!all.some(x=>x.id!==r.id&&x.wa&&x.wa===r.wa)}
@@ -57,9 +68,10 @@ const events={chat_requested:['WA','Chat Requested'],sent:['WA','Sent (Manual)']
 function mutate(db,id,input,actor,blocked){
  if(!eventOk(input.eventId)||!Number.isSafeInteger(input.revision))throw bad('Referensi transaksi tidak valid.');
  actor=str(actor,160);if(!actor)throw bad('Actor wajib.');
- return transaction(db,()=>{
-  const row=one(db,id),existing=db.prepare('SELECT prospect_id,action FROM history WHERE event_id=?').get(input.eventId);
-  if(existing)throw bad('Aktivitas sudah tercatat. Refresh data.',409);
+ if(!idOk(id))throw bad('Prospect ID tidak valid.');
+ const snapshot=bridge(db.file,'snapshot',{id,eventId:input.eventId});
+ const row=snapshot.row;
+ if(snapshot.existing)throw bad('Aktivitas sudah tercatat. Refresh data.',409);
   if(row.revision!==input.revision)throw bad('Data berubah. Refresh dahulu.',409);
   let next={...row},action=str(input.action,30),channel='WA',note=str(input.note||'',1000),details={},url;
   if(action==='contact_updated'){
@@ -74,13 +86,13 @@ function mutate(db,id,input,actor,blocked){
     if(blocked||localBlocked(row))throw bad('Prospect diblokir.',409);
     if(action==='phone_contacted'){if(!row.phone||!note)throw bad('Nomor telepon dan catatan hasil wajib.');next.lastContact=iso()}
     else{
-     if(!canChat(row,rows(db),false))throw bad('Nomor, izin, approval WA atau duplikasi belum aman.',409);
+     if(!canChat(row,snapshot.all,false))throw bad('Nomor, izin, approval WA atau duplikasi belum aman.',409);
      if(action==='chat_requested'){
       const message=str(input.message,2000);if(!message)throw bad('Pesan kosong.');
       details={number:row.wa,message};url='https://wa.me/'+row.wa.slice(1)+'?text='+encodeURIComponent(message);
      }else{
       if(!note)throw bad('Catatan konfirmasi manual wajib.');
-      if(action==='sent'&&!db.prepare("SELECT 1 FROM history WHERE prospect_id=? AND action='chat_requested' AND json_extract(details,'$.number')=?").get(id,row.wa))throw bad('Siapkan chat nomor ini sebelum mencatat Sent.');
+      if(action==='sent'&&!snapshot.hasChat)throw bad('Siapkan chat nomor ini sebelum mencatat Sent.');
       next.lastContact=iso();
      }
      if(action==='not_interested'){next.consent='Opted Out';next.approved=false;next.followup=''}
@@ -88,10 +100,11 @@ function mutate(db,id,input,actor,blocked){
     }
    }
   }
-  next.revision=row.revision+1;save(db,next);
-  db.prepare('INSERT INTO history(event_id,prospect_id,at,actor,action,channel,note,details) VALUES(?,?,?,?,?,?,?,?)').run(input.eventId,id,iso(),actor,action,channel,note,JSON.stringify(details));
+  next.revision=row.revision+1;
+  // CAS against the entire register prevents a race involving duplicate WA numbers.
+  bridge(db.file,'commit',{generation:snapshot.generation,previousRevision:row.revision,row:next,
+    event:{eventId:input.eventId,id,at:iso(),actor,action,channel,note,details}});
   return {row:next,...(url?{url}:{})};
- });
 }
 // Read current Corporate DNC state through existing authenticated server-side REST.
 // Do not read/modify Gmail or other prospect fields except these identifiers.
@@ -121,7 +134,7 @@ function install(app,{requireAuth,guard,wrap,rest,prefix,file=HOME}){
   res.json(withDb(db=>mutate(db,req.params.id,req.body||{},actor,blockedBy(one(db,req.params.id),dnc))));
  }));
 }
-module.exports={install,init,open,rows,one,history,mutate,canChat,blockedBy,suppressed,introduction,HOME};
+module.exports={install,init,open,rows,one,history,mutate,canChat,blockedBy,suppressed,introduction,integrity,HOME};
 if(require.main===module){
  if(process.argv[2]!=='--init'||!process.argv[3]||!process.argv[4])throw Error('Expected --init DATABASE SEED');
  const file=path.resolve(process.argv[3]),seed=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
