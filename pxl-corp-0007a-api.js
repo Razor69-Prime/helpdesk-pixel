@@ -20,6 +20,7 @@ module.exports=function install(app,{db,requireAuth}){
  let createTail=Promise.resolve();
  const serializeCreate=fn=>{const work=createTail.then(fn);createTail=work.catch(()=>{});return work;};
  const wrap=fn=>async(req,res)=>{try{await fn(req,res)}catch(e){res.status(e.status||503).json({error:e.status?e.message:'Corporate Outreach belum tersedia. Periksa migration/database.'})}};
+ require('./pxl-corp-0007c7-wa').install(app,{requireAuth,guard,wrap,rest,prefix});
  async function read(id){if(!uid(id)){const e=Error('ID tidak valid');e.status=400;throw e;}const rows=await rest('GET','/pxl_corp_prospects?id=eq.'+id+'&limit=1');if(!rows.length){const e=Error('Prospect tidak ditemukan');e.status=404;throw e;}return rows[0];}
  app.get(prefix,requireAuth,guard,wrap(async(req,res)=>{const rows=[];for(let offset=0;offset<10000;offset+=500){const page=await rest('GET','/pxl_corp_prospects?order=id.asc&limit=500&offset='+offset);rows.push(...page);if(page.length<500){res.json({rows,summary:core.summary(rows,core.today()),checklist:core.CHECKLIST,next:core.NEXT,cc:core.CC});return;}}throw Error('Batas monitoring tercapai');}));
  require('./pxl-corp-0007c3-import').install(app,{requireAuth,guard,wrap,rest,core,prefix,serializeCreate});
