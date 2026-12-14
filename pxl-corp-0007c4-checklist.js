@@ -1,10 +1,12 @@
 'use strict';
-// C5: unified manual evidence sync; never grants approval. C4 behavior remains default for compatibility.
+// PXL-CORP-0007C6: paginate all evidence reads; preserve C5 approval and audit rules.
 const SUBJECT='Perkenalan Perusahaan & Penawaran Kerja Sama – Pixel Solusindo';
 const PDFS=['PXL-CORP-0004_R2_Product_Catalog_No_Price.pdf','PXL-CORP-0004_R2_Corporate_Profile_and_Solutions.pdf'];
 const ID=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,160}$/.test(v);
 const UUID=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const err=(status,message)=>Object.assign(Error(message),{status});
+// Safety bounds are not the old 100-prospect business limit. Fail closed before any write.
+const PAGE_SIZE=100, MAX_ITEMS=10000, MAX_PAGES=1000;
 const skip=new Set(['closed','converted','do_not_contact']);
 const mail=s=>[...String(s||'').toLowerCase().matchAll(/[a-z0-9.!#$%&'*+/=?^_{}|~-]+@[a-z0-9.-]+\.[a-z]{2,}/g)].map(x=>x[0]);
 const header=(m,k)=>(m.payload?.headers||[]).find(h=>String(h.name).toLowerCase()===k.toLowerCase())?.value||'';
@@ -21,6 +23,10 @@ function attachments(part,out=new Set()){
  for(const p of part?.parts||[])attachments(p,out);
  return out;
 }
+function hasMarketingKit(payload){
+ const names=attachments(payload);
+ return PDFS.every(expected=>[...names].some(name=>name.replace(/ \(\d+\)\.pdf$/i,'.pdf')===expected));
+}
 function sentEvidence(m,thread,email,account){
  if(!Array.isArray(thread.messages)||!thread.messages.some(x=>x.id===m.id))throw err(503,'Thread Gmail tidak lengkap; database tidak diubah.');
  const later=thread.messages.filter(x=>timestamp(x)&&Number(x.internalDate)>Number(m.internalDate)&&!x.labelIds?.includes('SENT')&&!x.labelIds?.includes('DRAFT'));
@@ -28,7 +34,7 @@ function sentEvidence(m,thread,email,account){
  const replies=later.filter(x=>!delivery.includes(x)&&!x.labelIds?.includes('SPAM')&&!x.labelIds?.includes('TRASH')&&(!header(x,'Auto-Submitted')||header(x,'Auto-Submitted').toLowerCase()==='no')&&mail(header(x,'From')).includes(email)&&ID(x.id)).sort((a,b)=>Number(a.internalDate)-Number(b.internalDate));
  const other=later.some(x=>!delivery.includes(x)&&!replies.includes(x)&&!mail(header(x,'From')).includes(account));
  const status=delivery.length?'delivery_review':replies.length?'reply_review':other?'thread_review':'sent_verified';
- return {kind:'sent',status,messageId:m.id,threadId:m.threadId,sentAt:new Date(Number(m.internalDate)).toISOString(),pdfs:PDFS.every(x=>attachments(m.payload).has(x)),replyId:replies[0]?.id||null,repliedAt:replies.length?new Date(Number(replies[0].internalDate)).toISOString():null,deliveryId:delivery.find(x=>ID(x.id))?.id||null};
+ return {kind:'sent',status,messageId:m.id,threadId:m.threadId,sentAt:new Date(Number(m.internalDate)).toISOString(),pdfs:hasMarketingKit(m.payload),replyId:replies[0]?.id||null,repliedAt:replies.length?new Date(Number(replies[0].internalDate)).toISOString():null,deliveryId:delivery.find(x=>ID(x.id))?.id||null};
 }
 function buildPatch(row,e,actor,core,followupAfter,unified=false){
  if(skip.has(row.status))return null;
@@ -68,23 +74,54 @@ function buildPatch(row,e,actor,core,followupAfter,unified=false){
  else if(input.status==='replied'&&row.replied_at)delete patch.replied_at;
  return patch;
 }
+// Keyset pagination avoids offset drift on concurrent inserts/deletes. Read to an empty page
+// rather than assuming a short page is final (PostgREST can enforce its own max rows).
+async function readProspects(rest){
+ const rows=[];let cursor='';
+ for(let page=0;page<MAX_PAGES;page++){
+  const batch=await rest('GET','/pxl_corp_prospects?order=id.asc&limit='+PAGE_SIZE+(cursor?'&id=gt.'+cursor:''));
+  if(!Array.isArray(batch)||batch.length>PAGE_SIZE)throw err(503,'Halaman prospect tidak valid; database tidak diubah.');
+  if(!batch.length)return rows;
+  for(const row of batch){
+   if(!UUID(row?.id)||row.id.toLowerCase()<=cursor)throw err(503,'Urutan prospect berubah/tidak valid; database tidak diubah.');
+   cursor=row.id.toLowerCase();rows.push(row);
+   if(rows.length>MAX_ITEMS)throw err(409,'Batas pengaman '+MAX_ITEMS+' prospect tercapai; database tidak diubah.');
+  }
+ }
+ throw err(409,'Batas halaman prospect tercapai; database tidak diubah.');
+}
+async function readGmailHits(gmail,token,path,key,q){
+ const hits=[],ids=new Set(),tokens=new Set();let pageToken;
+ for(let page=0;page<MAX_PAGES;page++){
+  const data=await gmail(token,path,{q,maxResults:PAGE_SIZE,...(pageToken?{pageToken}:{})});
+  if(!data||typeof data!=='object'||Array.isArray(data)||(data[key]!==undefined&&!Array.isArray(data[key])))throw err(503,'Halaman Gmail tidak valid; database tidak diubah.');
+  for(const hit of data[key]||[]){
+   if(!ID(hit?.id)||ids.has(hit.id))throw err(503,'Referensi Gmail berulang/tidak valid; jalankan ulang sync. Database tidak diubah.');
+   ids.add(hit.id);hits.push(hit);
+   if(hits.length>MAX_ITEMS)throw err(409,'Batas pengaman '+MAX_ITEMS+' bukti Gmail per kategori tercapai; database tidak diubah.');
+  }
+  if(data.nextPageToken===undefined||data.nextPageToken===null||data.nextPageToken==='')return hits;
+  if(typeof data.nextPageToken!=='string'||tokens.has(data.nextPageToken))throw err(503,'Token halaman Gmail berulang/tidak valid; database tidak diubah.');
+  pageToken=data.nextPageToken;tokens.add(pageToken);
+ }
+ throw err(409,'Batas halaman Gmail tercapai; database tidak diubah.');
+}
 async function collect({gmail,access,rest,account,cc,followupAfter,core,actor,apply,unified=false}){
  const token=await access();
- const rows=await rest('GET','/pxl_corp_prospects?order=id.asc&limit=101');
- if(!Array.isArray(rows)||rows.length>100)throw err(409,'Maksimal 100 prospect; database tidak diubah.');
+ const rows=await readProspects(rest);
  const active=rows.filter(r=>!skip.has(r.status));
  const emails=new Map(active.map(r=>[String(r.email||'').toLowerCase(),r]));
- const list=await gmail(token,'/messages',{q:'in:sent from:'+account+' subject:"Perkenalan Perusahaan"',maxResults:100});
- const drafts=await gmail(token,'/drafts',{q:'subject:"Perkenalan Perusahaan"',maxResults:100});
- if(list.nextPageToken||drafts.nextPageToken)throw err(409,'Hasil Gmail melebihi 100 per kategori; database tidak diubah.');
+ const list=await readGmailHits(gmail,token,'/messages','messages','in:sent from:'+account+' subject:"Perkenalan Perusahaan"');
+ const drafts=await readGmailHits(gmail,token,'/drafts','drafts','subject:"Perkenalan Perusahaan"');
  const sm=new Map(),dm=new Map();
  function add(map,email,x){if(emails.has(email))map.set(email,[...(map.get(email)||[]),x])}
- for(const hit of list.messages||[]){
+ for(const hit of list){
   if(!ID(hit.id))throw err(503,'Referensi Gmail tidak valid.');
   const m=await gmail(token,'/messages/'+hit.id,{format:'full'});
+  if(m?.id!==hit.id)throw err(503,'Referensi pesan berubah; database tidak diubah.');
   const email=match(m,'SENT',account,cc);if(email)add(sm,email,m);
  }
- for(const hit of drafts.drafts||[]){
+ for(const hit of drafts){
   if(!ID(hit.id))throw err(503,'Referensi draft tidak valid.');
   const d=await gmail(token,'/drafts/'+hit.id,{format:'full'});
   if(d.id!==hit.id)throw err(503,'Referensi draft berubah.');
@@ -102,7 +139,7 @@ async function collect({gmail,access,rest,account,cc,followupAfter,core,actor,ap
    e=sentEvidence(m,thread,email,account);
    if(ds.length)e.draftAlsoExists=true;
   }else{
-   const d=ds[0];e={kind:'draft',status:'draft_verified',draftId:d.id,pdfs:PDFS.every(x=>attachments(d.message.payload).has(x))};
+   const d=ds[0];e={kind:'draft',status:'draft_verified',draftId:d.id,pdfs:hasMarketingKit(d.message.payload)};
   }
   const result={...item,...e,monitoringStatus:row.status};results.push(result);
   if(!UUID(row.id)||!Number.isSafeInteger(row.revision)){result.action='review_required';continue}
@@ -121,6 +158,6 @@ async function collect({gmail,access,rest,account,cc,followupAfter,core,actor,ap
    p.result.action='updated';updated++;
   }catch{p.result.action='failed';failed++}
  }
- return {checkedAt:new Date().toISOString(),mode:apply?'checklist_sync':'checklist_preview',matched:results.length,ready:plans.length,updated,failed,rows:results};
+ return {checkedAt:new Date().toISOString(),mode:apply?'checklist_sync':'checklist_preview',prospectsScanned:rows.length,activeProspects:active.length,sentHits:list.length,draftHits:drafts.length,matched:results.length,ready:plans.length,updated,failed,rows:results};
 }
 module.exports={collect,buildPatch,match,sentEvidence,attachments};
